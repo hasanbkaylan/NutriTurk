@@ -1417,7 +1417,7 @@
             <img src="./nutriturk-logo.png" alt="NutriTürk Logo" class="a2hs-icon" onerror="this.style.display='none'">
             <div class="a2hs-text">
                 <div class="a2hs-title">Uygulamayı Yükle</div>
-                <div class="a2hs-desc">NutriTürk'ü ana ekranına ekleyerek daha hızlı ve çevrimdışı erişim sağla!</div>
+                <div class="a2hs-desc" id="a2hsDesc">NutriTürk'ü ana ekranına ekleyerek daha hızlı ve çevrimdışı erişim sağla!</div>
             </div>
         </div>
         <div class="a2hs-actions">
@@ -1434,26 +1434,91 @@
             });
         }
         
-        let deferredPrompt;
-        window.addEventListener('beforeinstallprompt', (e) => {
-            e.preventDefault();
-            deferredPrompt = e;
-            if (!localStorage.getItem('nutriturk_a2hs_dismissed')) {
-                document.getElementById('a2hsPopup').classList.add('show');
+        // === Ana ekrana ekle (A2HS) popup: ilk girişte otomatik ===
+        // - Android/Chrome/Edge: beforeinstallprompt ile yerel kurulum penceresi
+        // - iOS Safari: beforeinstallprompt yoktur, "Paylaş > Ana Ekrana Ekle" yönergesi gösterilir
+        // - Uygulama zaten yüklüyse (standalone) hiç gösterilmez
+        // - "Daha Sonra" denirse 14 gün tekrar gösterilmez
+        let deferredPrompt = null;
+        (function initA2hs() {
+            const A2HS_KEY = 'nutriturk_a2hs_dismissed';
+            const COOLDOWN_MS = 14 * 24 * 60 * 60 * 1000;
+            const popup = document.getElementById('a2hsPopup');
+            const descEl = document.getElementById('a2hsDesc');
+            const btnInstall = document.getElementById('btnA2hsInstall');
+            const btnClose = document.getElementById('btnA2hsClose');
+            let isIosMode = false;
+            let shown = false;
+
+            const isStandalone = () =>
+                (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+                window.navigator.standalone === true;
+
+            const isIOS = () =>
+                /iphone|ipad|ipod/i.test(navigator.userAgent) ||
+                (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+            const isIosSafari = () =>
+                isIOS() && /safari/i.test(navigator.userAgent) && !/crios|fxios|edgios|opios/i.test(navigator.userAgent);
+
+            function recentlyDismissed() {
+                try {
+                    const v = localStorage.getItem(A2HS_KEY);
+                    if (!v) return false;
+                    if (v === 'true') { localStorage.setItem(A2HS_KEY, String(Date.now())); return true; } // eski sürümden geçiş
+                    const t = parseInt(v, 10);
+                    return !isNaN(t) && (Date.now() - t) < COOLDOWN_MS;
+                } catch (_) { return false; }
             }
-        });
-        document.getElementById('btnA2hsClose').addEventListener('click', () => {
-            document.getElementById('a2hsPopup').classList.remove('show');
-            localStorage.setItem('nutriturk_a2hs_dismissed', 'true');
-        });
-        document.getElementById('btnA2hsInstall').addEventListener('click', async () => {
-            document.getElementById('a2hsPopup').classList.remove('show');
-            if (deferredPrompt) {
-                deferredPrompt.prompt();
-                await deferredPrompt.userChoice;
+
+            function dismiss() {
+                popup.classList.remove('show');
+                try { localStorage.setItem(A2HS_KEY, String(Date.now())); } catch (_) {}
+            }
+
+            function showPopup(delay) {
+                if (shown || isStandalone() || recentlyDismissed()) return;
+                shown = true;
+                setTimeout(() => popup.classList.add('show'), delay);
+            }
+
+            window.addEventListener('beforeinstallprompt', (e) => {
+                e.preventDefault();
+                deferredPrompt = e;
+                isIosMode = false;
+                showPopup(1500);
+            });
+
+            window.addEventListener('appinstalled', () => {
+                popup.classList.remove('show');
                 deferredPrompt = null;
-            }
-        });
+                try { localStorage.setItem(A2HS_KEY, String(Date.now())); } catch (_) {}
+            });
+
+            btnClose.addEventListener('click', dismiss);
+
+            btnInstall.addEventListener('click', async () => {
+                if (isIosMode) { dismiss(); return; }
+                popup.classList.remove('show');
+                if (deferredPrompt) {
+                    try {
+                        deferredPrompt.prompt();
+                        await deferredPrompt.userChoice;
+                    } catch (_) {}
+                    deferredPrompt = null;
+                }
+            });
+
+            // iOS Safari: yönerge popup'ı
+            window.addEventListener('load', () => {
+                if (isIosSafari() && !isStandalone()) {
+                    isIosMode = true;
+                    descEl.innerHTML = 'Safari\'de alttaki <b>Paylaş</b> simgesine dokun, ardından <b>“Ana Ekrana Ekle”</b>yi seç. Böylece daha hızlı ve çevrimdışı erişirsin!';
+                    btnInstall.textContent = 'Tamam';
+                    showPopup(2500);
+                }
+            });
+        })();
 
         document.addEventListener('DOMContentLoaded', () => {
             const MARKET_API_URL = "https://api.marketfiyati.org.tr/api/v2";
@@ -1511,8 +1576,19 @@
                 }
             }
 
-            let boycottMatchers = [];
-            let safeMatchers = [];
+            // === b0ykot.api (v1) durum değişkenleri ===
+            const B0_BASE = 'https://hasanbkaylan.github.io/b0ykot.api/v1/';
+            const B0_LS_LOOKUP = 'nutriturk_b0_lookup';
+            const B0_LS_HASH = 'nutriturk_b0_hash';
+            let boycottLookup = {};
+            (function loadCachedLookup() {
+                try {
+                    const raw = localStorage.getItem(B0_LS_LOOKUP);
+                    const parsed = raw ? JSON.parse(raw) : null;
+                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) boycottLookup = parsed;
+                } catch (_) {}
+            })();
+            let lastB0Check = 0;
             let cart = safeParse('nutriturk_cart', []);
             let favorites = safeParse('nutriturk_favorites', []);
             let dietPrefs = safeParse('nutriturk_diet_prefs', []);
@@ -2168,61 +2244,113 @@
                     .replace(/ş/g, 's').replace(/ü/g, 'u');
             }
 
-            function buildBrandMatchers(rawText) {
-                return rawText
-                    .split(/\r?\n/)
-                    .map(line => line.trim())
-                    .filter(line => line && !line.startsWith('#'))
-                    .map(line => {
-                        const spaced = normalizeTr(line);
-                        const ascii = foldTurkishToAscii(spaced);
-                        const compact = spaced.includes(' ') ? spaced.replace(/\s+/g, '') : '';
-                        const compactAscii = ascii.includes(' ') ? ascii.replace(/\s+/g, '') : '';
-                        return { spaced, ascii, compact, compactAscii };
-                    })
-                    .filter(m => m.spaced.length > 0);
+            // 4) Normalizasyon: "Burger King" -> "burgerking", "NESTLÉ" -> "nestle", "Domino’s" -> "dominos"
+            function normalizeKey(text) {
+                if (text === null || text === undefined) return '';
+                return String(text)
+                    .replace(/İ/g, 'i').replace(/I/g, 'i').replace(/ı/g, 'i')
+                    .replace(/ç/gi, 'c').replace(/Ç/g, 'c')
+                    .replace(/ğ/gi, 'g').replace(/Ğ/g, 'g')
+                    .replace(/ö/gi, 'o').replace(/Ö/g, 'o')
+                    .replace(/ş/gi, 's').replace(/Ş/g, 's')
+                    .replace(/ü/gi, 'u').replace(/Ü/g, 'u')
+                    .replace(/é/gi, 'e').replace(/É/g, 'e')
+                    .toLowerCase()
+                    .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+                    .replace(/[^a-z0-9]/g, '');
             }
 
-            async function loadBoycottLists() {
-                try {
-                    const [bRes, sRes] = await Promise.all([
-                        fetch('https://raw.githubusercontent.com/Berathd7777/b0ykot/refs/heads/main/b0ykotlist/boykot.txt'),
-                        fetch('https://raw.githubusercontent.com/Berathd7777/b0ykot/refs/heads/main/b0ykotlist/boykotdegil.txt')
-                    ]);
-                    if (bRes.ok && sRes.ok) {
-                        boycottMatchers = buildBrandMatchers(await bRes.text());
-                        safeMatchers = buildBrandMatchers(await sRes.text());
-                        if (currentSearchResults.length > 0 && els.searchResultsSection.classList.contains('show')) {
-                            renderSearchResultsGrid(currentSearchResults.length);
-                        }
-                        if (currentProductContext && els.resultContainer.classList.contains('show')) {
-                            currentProductContext.boycottStatus = checkBoycott(currentProductContext.brand, currentProductContext.name);
-                        }
+            function b0Lookup(key) {
+                if (!key) return null;
+                return Object.prototype.hasOwnProperty.call(boycottLookup, key) ? boycottLookup[key] : null;
+            }
+
+            // 5) İlk-kelime öncelikli arama: bulunduğu ANDA döner, sonraki kelimelere bakmaz
+            function findBrand(text) {
+                if (!text || !boycottLookup) return null;
+
+                // a) Tam eşleşme
+                const full = b0Lookup(normalizeKey(text));
+                if (full) return full;
+
+                // b) Kelimelere böl
+                const words = String(text).split(/[\s\-/,().]+/).filter(Boolean);
+
+                // c) Dış döngü: ilk kelimeden son kelimeye / iç döngü: en uzun öbekten tek kelimeye
+                for (let i = 0; i < words.length; i++) {
+                    for (let len = words.length - i; len >= 1; len--) {
+                        const phraseKey = normalizeKey(words.slice(i, i + len).join(' '));
+                        const hit = b0Lookup(phraseKey);
+                        if (hit) return hit;
                     }
-                } catch {}
+                }
+                return null;
             }
 
-            function matchesList(matchers, paddedTr, paddedAscii, compactTr, compactAscii) {
-                return matchers.some(m => {
-                    if (paddedTr.includes(` ${m.spaced} `)) return true;
-                    if (m.ascii.length >= 3 && paddedAscii.includes(` ${m.ascii} `)) return true;
-                    if (m.compact && m.compact.length >= 5 && compactTr.includes(m.compact)) return true;
-                    if (m.compactAscii && m.compactAscii.length >= 5 && compactAscii.includes(m.compactAscii)) return true;
-                    return false;
-                });
+            function setLookupData(obj) {
+                boycottLookup = obj;
+                if (currentSearchResults.length > 0 && els.searchResultsSection.classList.contains('show')) {
+                    renderSearchResultsGrid(currentSearchResults.length);
+                }
+                if (currentProductContext && els.resultContainer.classList.contains('show')) {
+                    currentProductContext.boycottStatus = checkBoycott(currentProductContext.brand, currentProductContext.name);
+                }
             }
+
+            // 3) Akıllı sürüm kontrolü (GitHub Pages max-age=600 önbelleğini aşar)
+            async function loadBoycottLists() {
+                lastB0Check = Date.now();
+                const ctl = new AbortController();
+                const timer = setTimeout(() => ctl.abort(), 10000);
+                try {
+                    const metaRes = await fetch(B0_BASE + 'meta.json?t=' + Date.now(), { cache: 'no-store', signal: ctl.signal });
+                    if (!metaRes.ok) throw new Error('meta http ' + metaRes.status);
+                    const meta = await metaRes.json();
+                    if (!meta || meta.schema_version !== 1 || !meta.hash) {
+                        console.warn('b0ykot.api: desteklenmeyen schema_version, önbellek kullanılıyor');
+                        return;
+                    }
+
+                    let lastHash = null;
+                    try { lastHash = localStorage.getItem(B0_LS_HASH); } catch (_) {}
+                    const hasCache = boycottLookup && Object.keys(boycottLookup).length > 0;
+
+                    // Hash aynıysa lookup.json'ı tekrar indirme
+                    if (hasCache && lastHash === meta.hash) return;
+
+                    const lkRes = await fetch(B0_BASE + 'lookup.json?v=' + encodeURIComponent(meta.hash), { signal: ctl.signal });
+                    if (!lkRes.ok) throw new Error('lookup http ' + lkRes.status);
+                    const data = await lkRes.json();
+                    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('lookup geçersiz');
+
+                    try {
+                        localStorage.setItem(B0_LS_LOOKUP, JSON.stringify(data));
+                        localStorage.setItem(B0_LS_HASH, meta.hash);
+                    } catch (_) {}
+                    setLookupData(data);
+                } catch (err) {
+                    // Çevrimdışı / ağ hatası: yerel önbellekteki son veriyle devam
+                    console.log('b0ykot.api:', err && err.message ? err.message : err);
+                } finally {
+                    clearTimeout(timer);
+                }
+            }
+
+            // Uygulama uzun süre arka planda kaldıktan sonra öne gelirse yeniden kontrol et (sadece ~180 bayt)
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'visible' && Date.now() - lastB0Check > 10 * 60 * 1000) {
+                    loadBoycottLists();
+                }
+            });
 
             function getBoycottStatus(brandName, productName) {
                 if (!isBoycottCheckEnabled) return null;
-                const combinedTr = normalizeTr(`${brandName || ''} ${productName || ''}`);
-                if (!combinedTr) return null;
-                const paddedTr = ` ${combinedTr} `;
-                const paddedAscii = ` ${foldTurkishToAscii(combinedTr)} `;
-                const compactTr = combinedTr.replace(/\s+/g, '');
-                const compactAscii = foldTurkishToAscii(compactTr);
-
-                if (matchesList(boycottMatchers, paddedTr, paddedAscii, compactTr, compactAscii)) return 'boycott';
-                if (matchesList(safeMatchers, paddedTr, paddedAscii, compactTr, compactAscii)) return 'safe';
+                const text = `${brandName || ''} ${productName || ''}`.trim();
+                if (!text) return null;
+                const hit = findBrand(text);
+                if (!hit) return null;
+                if (hit.status === 'boykot') return 'boycott';
+                if (hit.status === 'boykot_degil') return 'safe';
                 return null;
             }
 

@@ -2,7 +2,7 @@
 // Amaç: App Shell, MD3 ikonları, Roboto fontları ve statik varlıkları
 // güvenle önbelleğe alıp sonraki girişlerde anında ve çevrimdışı sunmak.
 
-const CACHE_VERSION = 'v3';
+const CACHE_VERSION = 'v4';
 const FONT_CACHE = `nutriturk-fonts-${CACHE_VERSION}`;
 const STATIC_CACHE = `nutriturk-static-${CACHE_VERSION}`;
 
@@ -117,20 +117,9 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 3) Boykot listeleri (.txt): Network-First (güncel kalsın, offline'da cache'ten gelsin)
-  if (url.hostname === 'raw.githubusercontent.com' && url.pathname.endsWith('.txt')) {
-    event.respondWith((async () => {
-      const cache = await caches.open(STATIC_CACHE);
-      try {
-        const res = await fetch(req);
-        if (res && res.ok) await cache.put(req, res.clone());
-        return res;
-      } catch (_) {
-        const cached = await cache.match(req);
-        if (cached) return cached;
-        throw new Error('Offline and not cached');
-      }
-    })());
+  // 3) Boykot API'si (b0ykot.api): SW'ye hiç karışma.
+  //    Sürüm kontrolü (meta.json, no-store) ve lookup.json önbelleği uygulama içinde (localStorage) yönetilir.
+  if (url.hostname === 'hasanbkaylan.github.io' && url.pathname.startsWith('/b0ykot.api/')) {
     return;
   }
 
